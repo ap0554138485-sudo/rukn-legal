@@ -2,6 +2,8 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const { createHash } = require('crypto');
+const { Readable } = require('stream');
 const adminNotifications=require('./admin-notifications.cjs').createNotifications('ركن الأنظمة القانونية');
 
 const port = process.env.PORT || 3000;
@@ -98,7 +100,7 @@ function sendFile(req, res, filePath, statusCode = 200, stat) {
   }
 
   const headers = responseHeaders(ext, encoding, filePath, stat);
-  if(ext==='.html'&&headers.ETag)headers.ETag=headers.ETag.replace('W/"','W/"admin1-');
+  if(ext==='.html'&&headers.ETag)headers.ETag=headers.ETag.replace('W/"','W/"contact2-');
   if (statusCode === 200 && stat && req.headers['if-none-match'] === headers.ETag) {
     res.writeHead(304, headers);
     return res.end();
@@ -106,7 +108,9 @@ function sendFile(req, res, filePath, statusCode = 200, stat) {
   res.writeHead(statusCode, headers);
   if (req.method === 'HEAD') return res.end();
 
-  const stream = fs.createReadStream(filePath);
+  const stream = ext === '.html'
+    ? Readable.from([fs.readFileSync(filePath, 'utf8').replaceAll('https://wa.me/966506142113', '/go/whatsapp')])
+    : fs.createReadStream(filePath);
   let output = stream;
   if (encoding === 'br') output = output.pipe(zlib.createBrotliCompress());
   if (encoding === 'gzip') output = output.pipe(zlib.createGzip());
@@ -133,6 +137,15 @@ function sendNotFound(req, res) {
 }
 
 http.createServer((req, res) => {
+  if (req.method === 'GET' && req.url.split('?')[0] === '/go/whatsapp') {
+    const destination = new URL('https://wa.me/966506142113');
+    const text = new URL(req.url, 'http://localhost').searchParams.get('text');
+    if (text) destination.searchParams.set('text', text.slice(0, 2000));
+    const visitor = createHash('sha256').update(String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '') + ':' + String(req.headers['user-agent'] || '')).digest('hex');
+    adminNotifications.record('whatsapp.click', {}, {key:visitor,cooldownMs:86400000});
+    res.writeHead(302, {Location:destination.href,'Cache-Control':'no-store'});
+    return res.end();
+  }
   if(req.method==='POST'&&req.url==='/api/activity/admin-events'){
     void adminNotifications.handlePublicEvent(req,res);return;
   }
