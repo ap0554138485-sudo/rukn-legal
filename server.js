@@ -2,7 +2,6 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
-const { createHash } = require('crypto');
 const { Readable } = require('stream');
 const adminNotifications=require('./admin-notifications.cjs').createNotifications('ركن الأنظمة القانونية');
 
@@ -141,8 +140,9 @@ http.createServer((req, res) => {
     const destination = new URL('https://wa.me/966506142113');
     const text = new URL(req.url, 'http://localhost').searchParams.get('text');
     if (text) destination.searchParams.set('text', text.slice(0, 2000));
-    const visitor = createHash('sha256').update(String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '') + ':' + String(req.headers['user-agent'] || '')).digest('hex');
-    adminNotifications.record('whatsapp.click', {}, {key:visitor,cooldownMs:86400000});
+    if (req.headers['sec-fetch-user'] === '?1' && req.headers['sec-fetch-mode'] === 'navigate') {
+      adminNotifications.record('whatsapp.click', {}, {userGesture:true});
+    }
     res.writeHead(302, {Location:destination.href,'Cache-Control':'no-store'});
     return res.end();
   }
