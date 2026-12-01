@@ -81,24 +81,34 @@ function createNotifications(platform, { env = process.env, transport = fetch, c
   if (enabled && !configured) console.error('Administration alerts need bot, chat and persistent queue settings.');
   function record(action, actor = {}, options = {}) {
     if (!configured || !isAllowedAction(action)) return false;
+    if (action === 'whatsapp.click' && options.userGesture !== true) return false;
     try {
       // Only these fields are allowed; bodies, URLs, passwords and metadata are never serialized.
       const event = { id: randomUUID(), at: clock(), action: clean(action), customer: clean(actor.full_name || actor.name || actor.fullName), customerId: clean(actor.id, 80), attempts: 0, nextAttempt: 0 };
       if (options.product === 'amlak') event.product = 'amlak';
       if (Number.isFinite(options.amount) && options.amount > 0) event.amount = options.amount;
       const login = ['auth.login', 'account.login', 'client_login', 'login', 'amlak.login'].includes(action);
-      const key = options.key || (login && actor.id ? 'daily-login' : null);
-      const cooldown = options.cooldownMs || (login ? 86400000 : action === 'scanner.linked' ? 3650 * 86400000 : 3600000);
+      const whatsapp = action === 'whatsapp.click';
+      const key = whatsapp ? 'anonymous-whatsapp' : options.key || (login && actor.id ? 'daily-login' : null);
+      const cooldown = whatsapp ? 3600000 : options.cooldownMs || (login ? 86400000 : action === 'scanner.linked' ? 3650 * 86400000 : 3600000);
       let receipt;
       if (key) {
         const digest = createHash('sha256').update(JSON.stringify([platform, event.product, action, actor.id || '', key])).digest('hex');
         receipt = path.join(dir, 'dedup-' + digest + '.json');
+        if (whatsapp) {
+          event.confirmedClick = true;
+          event.notificationReceipt = digest;
+        }
         if (fs.existsSync(receipt) && JSON.parse(fs.readFileSync(receipt, 'utf8')).until > event.at) {
           const scope = context.getStore(); if (scope) scope.recorded = true;
           return false;
         }
       }
       const files = fs.readdirSync(dir).filter(f => /^\d+-[a-f0-9-]+\.json$/.test(f));
+      if (whatsapp && files.some(file => {
+        const pending = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+        return pending.action === 'whatsapp.click' && pending.confirmedClick === true;
+      })) return false;
       const duplicates = [];
       // Older extensions send multiple batches without a run identifier.
       // Keep one pending alert until a minute has passed without another batch.
@@ -141,6 +151,10 @@ function createNotifications(platform, { env = process.env, transport = fetch, c
           fs.unlinkSync(file);
           continue;
         }
+        if (event.action === 'whatsapp.click' && event.confirmedClick !== true) {
+          fs.unlinkSync(file);
+          continue;
+        }
         if (event.nextAttempt > clock()) continue;
         if (event.action === 'scanner.import' || event.action === 'amlak.scanner_import') {
           // Collapse legacy batches already waiting when this release starts.
@@ -163,7 +177,14 @@ function createNotifications(platform, { env = process.env, transport = fetch, c
           ok = response.ok && result.ok === true;
           retryAfter = Math.min(86400, Math.max(0, Number(result.parameters?.retry_after) || 0)) * 1000;
         } catch { /* Keep event for retry without logging the token or personal details. */ }
-        if (ok) fs.unlinkSync(file);
+        if (ok) {
+          if (event.action === 'whatsapp.click' && /^[a-f0-9]{64}$/.test(event.notificationReceipt || '')) {
+            const receipt = path.join(dir, 'dedup-' + event.notificationReceipt + '.json');
+            fs.writeFileSync(receipt + '.tmp', JSON.stringify({until:clock()+3600000}), {mode:0o600});
+            fs.renameSync(receipt + '.tmp', receipt);
+          }
+          fs.unlinkSync(file);
+        }
         else {
           event.attempts++;
           event.nextAttempt = clock() + Math.max(retryAfter, Math.min(3600000, 5000 * 2 ** Math.min(event.attempts, 10)));

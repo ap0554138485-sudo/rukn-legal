@@ -157,3 +157,35 @@ test('follow-up deduplication survives restarts and keeps customers and transact
     assert.equal(restarted.record('auth.login', customer), true);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('WhatsApp ignores unconfirmed requests, purges old noise and limits all anonymous clicks to one hourly alert', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rukn-whatsapp-test-'));
+  let time = Date.now();
+  let sends = 0;
+  const options = {
+    env: {ADMIN_EVENTS_DIR:dir,ADMIN_TELEGRAM_ENABLED:'true',ADMIN_TELEGRAM_BOT_TOKEN:'test',ADMIN_TELEGRAM_CHAT_ID:'123'},
+    clock: () => time, autoStart:false,
+    transport: async () => {sends++;return {ok:true,json:async()=>({ok:true})};}
+  };
+  try {
+    const alerts = createNotifications('ركن الأنظمة القانونية', options);
+    for (let i=0;i<30;i++) {
+      fs.writeFileSync(path.join(dir, (time-i)+'-aaaa.json'),JSON.stringify({action:'whatsapp.click',at:time-i,nextAttempt:0}));
+      assert.equal(alerts.record('whatsapp.click', {}, {key:'changing-ip-'+i}),false);
+    }
+    await alerts.tick();
+    assert.equal(sends,0);
+    assert.equal(fs.readdirSync(dir).length,0);
+    assert.equal(alerts.record('whatsapp.click', {}, {userGesture:true,key:'visitor-1'}),true);
+    const restarted = createNotifications('ركن الأنظمة القانونية', options);
+    for (let i=0;i<30;i++) assert.equal(restarted.record('whatsapp.click', {}, {userGesture:true,key:'visitor-'+i}),false);
+    await restarted.tick();
+    assert.equal(sends,1);
+    time+=3599999;
+    assert.equal(restarted.record('whatsapp.click', {}, {userGesture:true}),false);
+    time+=2;
+    assert.equal(restarted.record('whatsapp.click', {}, {userGesture:true}),true);
+    await restarted.tick();
+    assert.equal(sends,2);
+  } finally {fs.rmSync(dir,{recursive:true,force:true});}
+});
